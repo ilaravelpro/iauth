@@ -36,38 +36,54 @@ class GoogleAuthenticatorRegister extends Session
             throw new AuthenticationException('User not found.');
         if ($user->google_authenticator_secret && iauth("methods.{$this->method}.one", false))
             throw new iException('You have already set up your :field.', ['field' => 'google authenticator']);
-        $ga = $this->google_auther->create('iAmirNet', iauth('methods.google_authenticator.title') . " (" . ($user->username ? : ($user->email ? $user->email->text : $user->serial)) .")");
+        $ga = $this->google_auther->create(iauth('methods.google_authenticator.title'), $user->username ? : ($user->email ? $user->email->text : $user->serial));
         $request->merge($ga);
         list($result, $message, $session) = parent::store($request, $user);
         $result->additional(array_merge_recursive($result->additional, ['additional' => $ga]));
         return [$result, $message, $session];
     }
 
+    /**
+     * Binds the authenticator only when the security password, the code sent
+     * to the user's email or mobile and the authenticator's own code are all
+     * right. The code is looked up among this session's bridges, not by the
+     * session's key the way verify_second does: here the key is 'secret'.
+     */
     public function verify(Request $request, $session, $token, $pin)
     {
-        if ($authSession = $this->sessionModel::findByToken($session, $token)) {
-            if (($authSession->item()->role == 'guest' || !in_array($authSession->session, iauth('methods.verify.never', []))) && $lasttime = $this->google_auther->verify($authSession->value, $request->code)) {
-                $authSession->verified = true;
-                $authSession->meta = ['lasttime' => $lasttime];
-                $authSession->save();
-                $user = $authSession->item();
-                $user->google_authenticator_secret = $authSession->value;
-                $user->google_authenticator_last_time = $lasttime;
-                $user->save();
-                $result = new UserSummary($user);
-                $result->additional(array_merge_recursive($result->additional, ['additional' => ['verified' => $lasttime]]));
-                list($result, $message) = [$result, ["The session :method was successfully verified.", ['method'=> ucfirst(_t(ipreference("iauth.sessions.models.{$session}.message")))]]];
-                return [$result, $message, $authSession];
-            }
-            throw new iException('Code was not found, please resend code or create a new :method session.', ['method'=> ucfirst(_t(ipreference("iauth.sessions.models.{$session}.message")))]);
-        }
-        throw new iException('Session was not found or has verified, please create a new :method session.', ['method'=> ucfirst(_t(ipreference("iauth.sessions.models.{$session}.message")))]);
+        $method = ['method' => ucfirst(_t(ipreference("iauth.sessions.models.{$session}.message")))];
+        $authSession = $this->sessionModel::findByToken($session, $token);
+        if (!$authSession)
+            throw new iException('Session was not found or has verified, please create a new :method session.', $method);
+        if ($authSession->item()->role != 'guest' && in_array($authSession->session, iauth('methods.verify.never', [])))
+            throw new iException('Code was not found, please resend code or create a new :method session.', $method);
+        (new $this->vendor)->checkPassword('after', $request, $authSession);
+        $bridge = $authSession->bridges()->where('pin', (string) $pin)->whereNull('verified_at')
+            ->where(function ($query) {
+                $query->whereNull('expires_at')->orWhere('expires_at', '>', Carbon::now());
+            })->first();
+        if (!$bridge)
+            throw new iException('Verification Code was not found, please resend code or create a new :method session.', $method);
+        $lasttime = $this->google_auther->verify($authSession->value, (string) $request->code);
+        if (!$lasttime)
+            throw new iException('Code was not found, please resend code or create a new :method session.', $method);
+        $bridge->update(['verified_at' => Carbon::now()]);
+        $authSession->verified = true;
+        $authSession->meta = ['lasttime' => $lasttime];
+        $authSession->save();
+        $user = $authSession->item();
+        $user->google_authenticator_secret = $authSession->value;
+        $user->google_authenticator_last_time = $lasttime;
+        $user->save();
+        $result = new UserSummary($user);
+        $result->additional(array_merge_recursive($result->additional, ['additional' => ['verified' => $lasttime]]));
+        return [$result, ['The session :method was successfully verified.', $method], $authSession];
     }
 
     public function rules(Request $request, $action) {
         $type = iauth("methods.google_authenticator_register.password.type", 'login');
         switch ($action) {
-            case 'sotore' :
+            case 'store' :
                 $rules = [];
                 if (iauth('methods.google_authenticator_register.password.after'))
                     $rules[$type . '_password'] = 'required|min:6';
