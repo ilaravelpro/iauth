@@ -39,12 +39,12 @@ class Mobile extends Session
     {
         return $this->vendor::verify_second($request, $session, $token, $pin, iresource('User'), function ($request, $result, $session, $bridge) {
             $user = $session->item();
-            $imobile = iPhone::parse($session->value);
-            $mobile = $session->item()->mobile()->first();
-            $mobile->country  = $imobile['country'];
-            $mobile->number  = $imobile['number'];
-            $mobile->verified_at  = Carbon::now();
-            $mobile->save();
+            $user->saveMobile($session->value, Carbon::now());
+            $mobile = $user->mobile()->first();
+            if (!$mobile->verified_at) {
+                $mobile->verified_at = Carbon::now();
+                $mobile->save();
+            }
             $message = _t(':method has been set.', ['method' => ucfirst($this->username_method)]);
             return [$result, $message];
         });
